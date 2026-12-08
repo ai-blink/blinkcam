@@ -48,6 +48,8 @@ public partial class MainWindow
         var audioName = ((AudioDevice.SelectedItem as ComboBoxItem)?.Tag as DirectShowDevice)?.Id;
         var audioName2 = ((AudioDevice2.SelectedItem as ComboBoxItem)?.Tag as DirectShowDevice)?.Id;
         var systemAudio = systemOnly || !gif && IncludeSystemAudio.IsChecked == true;
+        // 재생 장치가 하나도 없으면(가상 머신·오디오 장치 없는 PC) 시스템 소리만 빼고 녹화한다. 켜 둔 채로 시작하면 ffmpeg 앞단에서 0x80070490으로 실패한다.
+        if (systemAudio && !systemOnly && SystemAudioDevice.SelectedIndex <= 0 && !WasapiPipeInput.Enumerate().Any()) systemAudio = false;
         var cameraOnly = videoTag is DirectShowDevice;
         var cameraOverlay = !audioOnly && !cameraOnly && IncludeCamera.IsChecked == true;
         var drawOverlay = !audioOnly && IncludeDrawing.IsChecked == true;
