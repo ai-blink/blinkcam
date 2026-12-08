@@ -1,0 +1,22 @@
+BlinkCam 제3자 구성요소 고지
+
+이 폴더는 BlinkCam 패키지에 함께 들어가는 제3자 구성요소의 라이선스를 모은 것이다.
+BlinkCam 자체의 라이선스가 아니다.
+
+1. FFmpeg 9.0.2 (ffmpeg.exe)
+   - 라이선스: GNU GPL 버전 3 이상. 전문은 FFmpeg-GPL-3.0.txt
+   - 빌드: gyan.dev essentials 빌드. 구성 옵션은 FFmpeg-build-info.txt
+   - 사용 방식: BlinkCam과 별도 실행 파일이며, BlinkCam이 별도 프로세스로 실행한다.
+   - FFmpeg 소스: https://ffmpeg.org/download.html 및 https://github.com/FFmpeg/FFmpeg
+   - 빌드 출처: https://www.gyan.dev/ffmpeg/builds/
+   - ffmpeg.exe에는 x264, x265 등 다른 라이브러리도 정적으로 포함되어 있다.
+     다른 사람에게 ffmpeg.exe를 전달하려면 이 고지와 함께 GPL 제3-6조에 따른
+     대응 소스(포함 라이브러리 소스 포함)를 제공해야 한다.
+
+2. NAudio 2.2.1 (NAudio.Core.dll, NAudio.Wasapi.dll)
+   - 라이선스: MIT. Copyright Mark Heath. 전문은 NAudio-MIT.txt
+
+3. .NET 런타임 10.0.13, Windows Desktop 런타임 10.0.13 (WPF 포함)
+   - 라이선스: MIT. Copyright .NET Foundation and Contributors.
+     전문은 dotnet-runtime-MIT.txt, WindowsDesktop-MIT.txt
+   - .NET에 포함된 제3자 구성요소 고지: dotnet-ThirdPartyNotices.txt

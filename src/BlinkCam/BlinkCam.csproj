@@ -1,0 +1,16 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <ApplicationIcon>Assets\blinkcam.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup><Resource Include="Assets\blinklabs-mark.png" /><Resource Include="Assets\blinkcam.ico" /></ItemGroup>
+  <ItemGroup><Content Include="licenses\*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup><Compile Include="..\Common\FfmpegLocator.cs" Link="FfmpegLocator.cs" /><Compile Include="..\Common\LoopbackRecorder.cs" Link="LoopbackRecorder.cs" /><Compile Include="..\Common\KoreanSearch.cs" Link="KoreanSearch.cs" /><Compile Include="..\Common\RecordingSort.cs" Link="RecordingSort.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="..\Common\FfmpegRecordingSession.cs" Link="FfmpegRecordingSession.cs" /><Compile Include="..\Common\DirectShowDevices.cs" Link="DirectShowDevices.cs" /><PackageReference Include="NAudio.Wasapi" Version="2.2.1" /></ItemGroup>
+</Project>
