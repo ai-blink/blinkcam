@@ -121,7 +121,7 @@ public partial class MainWindow : Window
         try
         {
             await Task.Delay(180); // 메인 창이 사라진 뒤에 감지를 시작한다.
-            var picker = new WindowPickerOverlay();
+            var picker = new WindowPickerOverlay(DisplayTargets.WorkArea(this));
             if (picker.ShowDialog() == true && picker.SelectedTarget is { } target) ApplyPickedWindow(target);
             else if (picker.Error is { } error) Status.Text = error;
         }

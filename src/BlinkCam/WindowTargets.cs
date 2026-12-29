@@ -58,6 +58,9 @@ internal static class WindowTargets
         return found;
     }
 
+    public static bool Contains(nint handle, int x, int y) =>
+        GetWindowRect(handle, out var rect) && x >= rect.Left && x < rect.Right && y >= rect.Top && y < rect.Bottom;
+
     private static bool DwmGetWindowAttribute(nint handle, out CaptureRegion bounds)
     {
         bounds = default;

@@ -1,3 +1,4 @@
+using CaptureCommon;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -21,8 +22,9 @@ internal sealed class WindowPickerOverlay : Window
     private readonly Canvas canvas = new() { Background = Brushes.Transparent };
     private readonly Border highlight = new() { Visibility = Visibility.Collapsed, BorderThickness = new Thickness(3), CornerRadius = new CornerRadius(7),
         BorderBrush = new SolidColorBrush(Color.FromRgb(0xE0, 0x4F, 0x6B)), Background = new SolidColorBrush(Color.FromArgb(0x18, 0xE0, 0x4F, 0x6B)) };
-    private readonly TextBlock hint = new() { Text = "녹화할 창을 클릭하세요 · Esc 취소", Padding = new Thickness(10, 7, 10, 7), FontSize = 13, Foreground = Brushes.White, Background = new SolidColorBrush(Color.FromArgb(0xCC, 0x18, 0x21, 0x2F)) };
+    private readonly TextBlock hint = new() { Text = "녹화할 창을 클릭하세요 · 취소는 위쪽 단추", Padding = new Thickness(10, 7, 10, 7), FontSize = 13, Foreground = Brushes.White, Background = new SolidColorBrush(Color.FromArgb(0xCC, 0x18, 0x21, 0x2F)) };
     private readonly TextBlock title = new() { Visibility = Visibility.Collapsed, Padding = new Thickness(9, 6, 9, 6), FontSize = 12, MaxWidth = 420, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Brushes.White, Background = new SolidColorBrush(Color.FromArgb(0xE0, 0xB7, 0x36, 0x51)) };
+    private readonly Window cancel;
     private PickerInputHook? hook;
     private Matrix fromDevice = Matrix.Identity;
     private PickableWindow? current;
@@ -30,7 +32,8 @@ internal sealed class WindowPickerOverlay : Window
     public WindowTarget? SelectedTarget { get; private set; }
     public string? Error { get; private set; }
 
-    public WindowPickerOverlay()
+    /// <param name="workArea">취소 단추를 놓을 모니터의 작업 영역. 위쪽 가운데에 둔다.</param>
+    public WindowPickerOverlay(Rect workArea)
     {
         Title = "BlinkCam 창 선택";
         AllowsTransparency = true; Background = Brushes.Transparent; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
@@ -38,9 +41,17 @@ internal sealed class WindowPickerOverlay : Window
         FontFamily = new FontFamily("Malgun Gothic"); Cursor = System.Windows.Input.Cursors.Cross;
         canvas.Children.Add(highlight); canvas.Children.Add(hint); canvas.Children.Add(title);
         Content = canvas; Width = HintWidth; Height = HintHeight;
+        // 클릭은 전역 훅이 먼저 받으므로 단추 동작 대신 창의 자리로 판정한다. Esc를 누를 수 없어도 마우스만으로 취소할 수 있다.
+        cancel = new Window
+        {
+            Title = "BlinkCam 창 선택 취소", Width = 240, Height = 72, Left = workArea.Left + (workArea.Width - 240) / 2, Top = workArea.Top + 12,
+            WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false, Topmost = true, Focusable = false,
+            WindowStartupLocation = WindowStartupLocation.Manual, FontFamily = FontFamily, Background = new SolidColorBrush(Color.FromRgb(0xB7, 0x36, 0x51)),
+            Content = new TextBlock { Text = "창 선택 취소", FontSize = 20, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        };
         timer.Tick += (_, _) => Track();
         Loaded += OnLoaded;
-        Closed += (_, _) => { timer.Stop(); hook?.Dispose(); hook = null; };
+        Closed += (_, _) => { timer.Stop(); hook?.Dispose(); hook = null; cancel.Close(); };
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -48,6 +59,7 @@ internal sealed class WindowPickerOverlay : Window
         fromDevice = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
         try { hook = new PickerInputHook(OnLeftButtonDown, OnEscape); }
         catch (Win32Exception ex) { Error = "창 선택을 시작하지 못했습니다: " + ex.Message; Finish(false); return; }
+        cancel.Show();
         timer.Start();
         Track();
     }
@@ -62,18 +74,22 @@ internal sealed class WindowPickerOverlay : Window
     private bool OnLeftButtonDown()
     {
         Track();
-        if (current is not { } target) return false; // 빈 곳 클릭은 그대로 흘려보내고 계속 기다린다.
-        SelectedTarget = target.Target;
-        Finish(true);
-        return true;
+        switch (RecordingPlan.Classify(OverCancel(), current is not null))
+        {
+            case PickerClick.Cancel: Finish(false); return true;
+            case PickerClick.Select: SelectedTarget = current!.Target; Finish(true); return true;
+            default: return false; // 빈 곳 클릭은 그대로 흘려보내고 계속 기다린다.
+        }
     }
+
+    private bool OverCancel() => PickerInputHook.TryGetCursor(out var x, out var y) && WindowTargets.Contains(new WindowInteropHelper(cancel).Handle, x, y);
 
     private bool OnEscape() { Finish(false); return true; }
 
     private void Track()
     {
         if (!PickerInputHook.TryGetCursor(out var x, out var y)) return;
-        var next = WindowTargets.AtPoint(x, y);
+        var next = OverCancel() ? null : WindowTargets.AtPoint(x, y);
         if (next is null)
         {
             current = null;
