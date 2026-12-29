@@ -15,6 +15,8 @@ public partial class MainWindow : Window
     private string? outputFile;
     private string? savedAudio1, savedAudio2;
     private string? savedSystemAudio;
+    private string[]? activeSystemDevices; // 마지막으로 확인한 재생 장치. 확인하지 못했으면 null이다.
+    private string? SelectedSystemDevice => SystemAudioDevice.SelectedIndex > 0 ? (string?)((ComboBoxItem)SystemAudioDevice.SelectedItem).Tag : savedSystemAudio;
     private bool devicesLoaded;
     private bool targetNeedsConfirmation;
     private bool settingsLoadFailed, refreshingTargets;
@@ -83,7 +85,7 @@ public partial class MainWindow : Window
         // 입력 요약 줄은 소리·카메라·그림·자동 종료 선택이 바뀔 때마다 다시 쓴다.
         foreach (var toggle in new[] { IncludeSystemAudio, SystemAudioMute, AudioMute1, AudioMute2, IncludeCamera, IncludeDrawing, UseTimeLimit, UseSizeLimit })
         { toggle.Checked += (_, _) => UpdateInputSummary(); toggle.Unchecked += (_, _) => UpdateInputSummary(); }
-        foreach (var box in new[] { AudioDevice, AudioDevice2 }) box.SelectionChanged += (_, _) => UpdateInputSummary();
+        foreach (var box in new[] { AudioDevice, AudioDevice2, SystemAudioDevice }) box.SelectionChanged += (_, _) => UpdateInputSummary();
         foreach (var text in new[] { TimeLimitSeconds, SizeLimitMiB }) text.TextChanged += (_, _) => UpdateInputSummary();
         UpdateVideoMode();
         RefreshRecordings();
@@ -233,7 +235,9 @@ public partial class MainWindow : Window
         if (gif) parts.Add("GIF · 소리 없음");
         else
         {
-            if (systemOnly || IncludeSystemAudio.IsChecked == true) parts.Add(SystemAudioMute.IsChecked == true ? "시스템 소리(음소거)" : "시스템 소리");
+            var system = RecordingPlan.ChooseSystemAudio(systemOnly || IncludeSystemAudio.IsChecked == true, SelectedSystemDevice, activeSystemDevices);
+            if (system.Use) parts.Add(SystemAudioMute.IsChecked == true ? "시스템 소리(음소거)" : "시스템 소리");
+            else if (system.Notice is not null) parts.Add(activeSystemDevices!.Length == 0 ? "시스템 소리 없음(재생 장치 없음)" : "시스템 소리 없음(고른 장치 연결 안 됨)");
             if (!systemOnly)
                 foreach (var mic in new[] { Mic(AudioDevice, AudioMute1), Mic(AudioDevice2, AudioMute2) })
                     if (mic.Length > 0) parts.Add("마이크 " + mic);
@@ -471,7 +475,7 @@ public partial class MainWindow : Window
                 RecordingState.Paused => "녹화 일시정지",
                 RecordingState.Stopping => "녹화 중지 중",
                 RecordingState.Finalizing => "녹화 파일 저장 중",
-                RecordingState.Recording => "녹화 중",
+                RecordingState.Recording => "녹화 중" + (recordingNote is { } note ? " · " + note : ""),
                 _ => Status.Text
             };
         }
@@ -593,7 +597,9 @@ public partial class MainWindow : Window
     private void RefreshSystemDevices()
     {
         var previousSystem = SystemAudioDevice.SelectedIndex > 0 ? (string?)((ComboBoxItem)SystemAudioDevice.SelectedItem).Tag : savedSystemAudio;
+        activeSystemDevices = null;
         var endpoints = WasapiPipeInput.Enumerate();
+        activeSystemDevices = endpoints.Select(endpoint => endpoint.Id).ToArray();
         SystemAudioDevice.Items.Clear();
         SystemAudioDevice.Items.Add(new ComboBoxItem { Content = "기본 재생 장치" });
         foreach (var endpoint in endpoints) SystemAudioDevice.Items.Add(new ComboBoxItem { Content = endpoint.Name, Tag = endpoint.Id });
@@ -601,6 +607,13 @@ public partial class MainWindow : Window
             SystemAudioDevice.Items.Add(new ComboBoxItem { Content = "이전 재생 장치 (연결되지 않음)", Tag = previousSystem });
         SystemAudioDevice.SelectedItem = SystemAudioDevice.Items.Cast<ComboBoxItem>().FirstOrDefault(item => (string?)item.Tag == previousSystem) ?? SystemAudioDevice.Items[0];
         savedSystemAudio = null;
+    }
+
+    /// <summary>지금 연결된 재생 장치. 오디오 서비스가 꺼져 읽을 수 없으면 없는 것으로 본다.</summary>
+    private static string[] ActiveSystemDevices()
+    {
+        try { return WasapiPipeInput.Enumerate().Select(endpoint => endpoint.Id).ToArray(); }
+        catch (System.Runtime.InteropServices.COMException) { return Array.Empty<string>(); }
     }
 
     private async void RefreshAudio_Click(object sender, RoutedEventArgs e) => await RefreshDevicesAsync();

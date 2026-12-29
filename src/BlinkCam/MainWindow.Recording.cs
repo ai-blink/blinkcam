@@ -27,8 +27,10 @@ public partial class MainWindow
         return supported;
     }
 
-    private static string GfxWindowSource(WindowTarget window, string fps, string cursor) =>
-        $"gfxcapture=hwnd=0x{window.Handle.ToInt64():x}:max_framerate={fps}:capture_cursor={cursor},hwdownload,format=bgra,fps={fps}";
+    private static string GfxWindowSource(WindowTarget window, string fps, string cursor, bool sharedClock = false) =>
+        RecordingPlan.WindowSource($"gfxcapture=hwnd=0x{window.Handle.ToInt64():x}:max_framerate={fps}:capture_cursor={cursor}", fps, sharedClock);
+
+    private string? recordingNote; // 녹화 중 상태 문구 옆에 붙는 짧은 안내(예: 시스템 소리 없음).
 
     private async Task RecordAsync()
     {
@@ -47,19 +49,21 @@ public partial class MainWindow
         var mkv = !audioOnly && OutputFormat.SelectedIndex == 3;
         var audioName = ((AudioDevice.SelectedItem as ComboBoxItem)?.Tag as DirectShowDevice)?.Id;
         var audioName2 = ((AudioDevice2.SelectedItem as ComboBoxItem)?.Tag as DirectShowDevice)?.Id;
-        var systemAudio = systemOnly || !gif && IncludeSystemAudio.IsChecked == true;
-        // 재생 장치가 하나도 없으면(가상 머신·오디오 장치 없는 PC) 시스템 소리만 빼고 녹화한다. 켜 둔 채로 시작하면 ffmpeg 앞단에서 0x80070490으로 실패한다.
-        if (systemAudio && !systemOnly && SystemAudioDevice.SelectedIndex <= 0 && !WasapiPipeInput.Enumerate().Any()) systemAudio = false;
+        // 재생 장치가 없거나 고른 장치가 빠졌으면 시스템 소리만 빼고 녹화하고, 그 이유를 알린다. 켜 둔 채로 시작하면 ffmpeg 앞단에서 0x80070490으로 실패한다.
+        activeSystemDevices = ActiveSystemDevices();
+        var systemChoice = RecordingPlan.ChooseSystemAudio(systemOnly || !gif && IncludeSystemAudio.IsChecked == true, SelectedSystemDevice, activeSystemDevices);
+        if (systemOnly && !systemChoice.Use) { Status.Text = systemChoice.Notice; return; }
+        var systemAudio = systemChoice.Use;
         var cameraOnly = videoTag is DirectShowDevice;
         var cameraOverlay = !audioOnly && !cameraOnly && IncludeCamera.IsChecked == true;
         var drawOverlay = !audioOnly && IncludeDrawing.IsChecked == true;
         var visualInput = cameraOnly || cameraOverlay || drawOverlay;
-        var clocked = systemAudio || visualInput;
+        var microphones = gif || systemOnly ? 0 : new[] { audioName, audioName2 }.Count(name => !string.IsNullOrEmpty(name));
+        var clocked = RecordingPlan.NeedsSharedClock(systemAudio, visualInput, microphones, audioOnly);
         var region = audioOnly ? default : CurrentRegion();
         if (drawOverlay) PrepareDrawing(region);
         var cameraSize = cameraOverlay ? CameraOverlaySize(region.Width, region.Height) : default;
-        var systemEndpoint = SystemAudioDevice.SelectedIndex > 0 ? (string?)((ComboBoxItem)SystemAudioDevice.SelectedItem).Tag : savedSystemAudio;
-        if (audioOnly && !systemAudio && string.IsNullOrEmpty(audioName) && string.IsNullOrEmpty(audioName2)) { Status.Text = "오디오 입력 장치를 선택해 주세요."; return; }
+        if (audioOnly && !systemAudio && string.IsNullOrEmpty(audioName) && string.IsNullOrEmpty(audioName2)) { Status.Text = systemChoice.Notice ?? "오디오 입력 장치를 선택해 주세요."; return; }
         if (!gif && !systemOnly && !string.IsNullOrEmpty(audioName) && string.Equals(audioName, audioName2, StringComparison.OrdinalIgnoreCase))
         { Status.Text = "서로 다른 오디오 입력을 선택해 주세요."; return; }
         int seconds = 0;
@@ -91,7 +95,7 @@ public partial class MainWindow
         if (clocked && !audioOnly && !cameraOnly && !windowGfx) foreach (var arg in new[] { "-thread_queue_size", "512", "-use_wallclock_as_timestamps", "1" }) info.ArgumentList.Add(arg);
         if (windowGfx)
         {
-            foreach (var arg in new[] { "-f", "lavfi", "-i", GfxWindowSource(targetWindow!, fps, cursor) }) info.ArgumentList.Add(arg);
+            foreach (var arg in new[] { "-f", "lavfi", "-i", GfxWindowSource(targetWindow!, fps, cursor, clocked) }) info.ArgumentList.Add(arg);
         }
         else if (!audioOnly && (string.IsNullOrEmpty(videoName) || targetWindow is not null))
         {
@@ -181,7 +185,7 @@ public partial class MainWindow
                 try
                 {
                     if (cameraOnly || cameraOverlay) group.Add("__BLINKCAM_CAMERA__", new VideoPipeInput(cameraSource!.Width, cameraSource.Height, () => cameraSource!.Frame(), cameraSource.Fps));
-                    if (systemAudio) group.Add("__BLINKCAM_SYSTEM_AUDIO__", new WasapiPipeInput(systemEndpoint));
+                    if (systemAudio) group.Add("__BLINKCAM_SYSTEM_AUDIO__", new WasapiPipeInput(systemChoice.EndpointId));
                     if (drawOverlay) group.Add("__BLINKCAM_DRAWING__", new VideoPipeInput(drawing.RasterWidth, drawing.RasterHeight, () => Volatile.Read(ref drawingPixels)!));
                     return group;
                 }
@@ -192,8 +196,10 @@ public partial class MainWindow
             recorder = session;
             if (windowGfx) windowRefresher = new WindowRefresher(targetWindow!.Handle);
             RecordButton.IsEnabled = false; StopButton.IsEnabled = true; CaptureButton.IsEnabled = false; OutputFormat.IsEnabled = false; AudioFormat.IsEnabled = false; VideoQuality.IsEnabled = false; FrameRate.IsEnabled = false; DrawCursor.IsEnabled = false; RegionSettings.IsEnabled = false; AudioDevice.IsEnabled = false; AudioDevice2.IsEnabled = false; AudioGain1.IsEnabled = false; AudioGain2.IsEnabled = false; VideoDevice.IsEnabled = false; AudioRefreshButton.IsEnabled = false; WindowRefreshButton.IsEnabled = false; TimeSettings.IsEnabled = false; FolderButton.IsEnabled = false;
-            var noAudioNote = !gif && gains.Count == 0 ? " (소리 없음: 오디오 입력이 선택되지 않았습니다)" : "";
-            Status.Text = "녹화 중" + noAudioNote; OutputPath.Text = outputFile;
+            var noAudio = !gif && gains.Count == 0;
+            var audioNote = systemChoice.Notice is { } notice ? $" ({notice})" : noAudio ? " (소리 없음: 오디오 입력이 선택되지 않았습니다)" : "";
+            recordingNote = noAudio ? "소리 없음" : systemChoice.ShortNotice;
+            OutputPath.Text = outputFile;
             SystemAudioSettings.IsEnabled = false; AudioMute1.IsEnabled = false; AudioMute2.IsEnabled = false;
             VisualSettings.IsEnabled = false; IncludeDrawing.IsEnabled = false; PreviewCameraButton.IsEnabled = false; StopCameraButton.IsEnabled = false; DrawingButton.IsEnabled = drawOverlay;
             OutputSize.IsEnabled = false;
@@ -202,13 +208,13 @@ public partial class MainWindow
             try
             {
                 await session.Completion;
-                Status.Text = "녹화가 저장되었습니다." + noAudioNote;
+                Status.Text = "녹화가 저장되었습니다." + audioNote;
             }
             finally
             {
                 windowRefresher?.Dispose();
                 StopElapsed();
-                recorder = null;
+                recorder = null; recordingNote = null;
                 PauseButton.IsEnabled = false; PauseButton.Content = "일시정지";
                 RecordButton.IsEnabled = true; StopButton.IsEnabled = false; FrameRate.IsEnabled = true; DrawCursor.IsEnabled = true; RegionSettings.IsEnabled = true; AudioDevice.IsEnabled = true; VideoDevice.IsEnabled = true; AudioRefreshButton.IsEnabled = true; WindowRefreshButton.IsEnabled = true; TimeSettings.IsEnabled = true; FolderButton.IsEnabled = true;
                 UpdateVideoMode();
