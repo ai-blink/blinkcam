@@ -17,7 +17,6 @@ internal static class FfmpegLocator
             if (File.Exists(candidate)) return candidate;
         }
 
-        const string existingInstall = @"C:\dev\tools\ffmpeg\bin\ffmpeg.exe";
-        return File.Exists(existingInstall) ? existingInstall : null;
+        return null;
     }
 }

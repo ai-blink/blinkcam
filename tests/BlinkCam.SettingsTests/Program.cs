@@ -82,6 +82,9 @@ try
             if (FfmpegLocator.Find() != localExecutable) throw new Exception("앱 폴더의 FFmpeg가 우선되지 않았습니다.");
         }
         finally { File.Delete(localExecutable); }
+        // 앱 폴더와 PATH 말고 특정 PC에만 있는 폴더를 뒤지지 않는다.
+        File.Delete(pathExecutable);
+        if (FfmpegLocator.Find() is { } unexpected) throw new Exception("정해지지 않은 곳에서 FFmpeg를 찾음: " + unexpected);
         Console.WriteLine("FFmpeg 탐색 우선순위 통과");
     }
     finally { Environment.SetEnvironmentVariable("PATH", originalPath); }
