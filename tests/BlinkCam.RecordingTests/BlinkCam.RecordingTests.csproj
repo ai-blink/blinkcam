@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup><Compile Include="..\..\src\Common\FfmpegRecordingSession.cs" Link="FfmpegRecordingSession.cs" /><Compile Include="..\..\src\Common\SegmentFiles.cs" Link="SegmentFiles.cs" /><Compile Include="..\..\src\Common\RecordingPlan.cs" Link="RecordingPlan.cs" /><Compile Include="..\..\src\Common\RecordingSpace.cs" Link="RecordingSpace.cs" /><Compile Include="..\..\src\Common\AudioTimeline.cs" Link="AudioTimeline.cs" /><Compile Include="..\..\src\Common\FfmpegLocator.cs" Link="FfmpegLocator.cs" /></ItemGroup>
+</Project>
