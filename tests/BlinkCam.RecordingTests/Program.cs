@@ -236,7 +236,7 @@ cases.Add(Case("정상: 일시정지한 뒤에도 화면과 소리가 같은 시
 }));
 cases.Add(Case("앱이 죽음: FFmpeg도 함께 끝나고 그때까지의 녹화를 살릴 수 있다", async folder =>
 {
-    var info = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+    var info = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "BlinkCam.RecordingTests.exe")) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
     info.ArgumentList.Add("--crash"); info.ArgumentList.Add(Path.Combine(folder, "녹화.mp4")); info.Environment["BLINKCAM_FFMPEG"] = ffmpeg;
     using var app = Process.Start(info)!;
     try
