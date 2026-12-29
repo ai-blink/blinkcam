@@ -138,7 +138,7 @@ internal static class SegmentFiles
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
         try { await process.WaitForExitAsync().WaitAsync(timeout); }
-        catch (TimeoutException) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); throw; }
+        catch (TimeoutException) { process.Kill(entireProcessTree: true); await ChildProcesses.WaitForExitAsync(process, TimeSpan.FromSeconds(5)); throw; }
         return (process.ExitCode, await output, await error);
     }
 }

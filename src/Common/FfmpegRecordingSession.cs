@@ -141,6 +141,7 @@ internal sealed class FfmpegRecordingSession
         info.ArgumentList.Add(file);
         Interlocked.Exchange(ref currentMicroseconds, 0);
         process = Process.Start(info) ?? throw new IOException("녹화 프로세스를 시작하지 못했습니다.");
+        ChildProcesses.EndWithApp(process);
         segments.Add(file);
         errors = ReadErrors(process);
         progress = ReadProgress(process);
@@ -215,7 +216,7 @@ internal sealed class FfmpegRecordingSession
         {
             if (process != owned || State != RecordingState.Starting) return;
             owned.Kill(entireProcessTree: true);
-            await owned.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await ChildProcesses.WaitForExitAsync(owned, TimeSpan.FromSeconds(5));
             process = null;
             owned.Dispose();
             await CloseInput();
@@ -300,11 +301,11 @@ internal sealed class FfmpegRecordingSession
                 }
                 catch (IOException) when (owned.HasExited) { }
             }
-            try { await owned.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15)); }
+            try { await ChildProcesses.WaitForExitAsync(owned, TimeSpan.FromSeconds(15)); }
             catch (TimeoutException)
             {
                 owned.Kill(entireProcessTree: true);
-                await owned.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                await ChildProcesses.WaitForExitAsync(owned, TimeSpan.FromSeconds(5));
                 throw new TimeoutException("녹화 프로세스가 15초 안에 중지되지 않았습니다.");
             }
             await progress!;
@@ -343,7 +344,7 @@ internal sealed class FfmpegRecordingSession
                 if (!owned.HasExited)
                 {
                     owned.Kill(entireProcessTree: true);
-                    await owned.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                    await ChildProcesses.WaitForExitAsync(owned, TimeSpan.FromSeconds(5));
                 }
             }
             finally { process = null; owned.Dispose(); liveClock = null; await CloseInput(); }
