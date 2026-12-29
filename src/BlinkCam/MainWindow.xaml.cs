@@ -478,7 +478,7 @@ public partial class MainWindow : Window
                 RecordingState.Paused => "녹화 일시정지",
                 RecordingState.Stopping => "녹화 중지 중",
                 RecordingState.Finalizing => "녹화 파일 저장 중",
-                RecordingState.Recording => "녹화 중" + (recordingNote is { } note ? " · " + note : ""),
+                RecordingState.Recording => "녹화 중" + ((session.Interruption is not null ? "시스템 소리 끊김" : recordingNote) is { } note ? " · " + note : ""),
                 _ => Status.Text
             };
         }
@@ -498,7 +498,7 @@ public partial class MainWindow : Window
 
     private void UpdateVideoMode()
     {
-        if (preparingRecording || captureBusy || recorder is not null) { RecordButton.IsEnabled = false; CaptureButton.IsEnabled = false; return; }
+        if (preparingRecording || captureBusy || recovering || recorder is not null) { RecordButton.IsEnabled = false; CaptureButton.IsEnabled = false; return; }
         var tag = (VideoDevice.SelectedItem as ComboBoxItem)?.Tag;
         var screen = tag is null;
         var activeMode = tag is DirectShowDevice ? ModeCamera : tag is WindowTarget ? ModeWindow
@@ -574,6 +574,7 @@ public partial class MainWindow : Window
             RecordingFolder = chosen;
             FolderPathText.Text = chosen;
             RefreshRecordings();
+            _ = CheckRecoverableAsync();
             Status.Text = "저장 위치가 변경되었습니다.";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -617,6 +618,52 @@ public partial class MainWindow : Window
     {
         try { return WasapiPipeInput.Enumerate().Select(endpoint => endpoint.Id).ToArray(); }
         catch (System.Runtime.InteropServices.COMException) { return Array.Empty<string>(); }
+    }
+
+    private string[] recoverable = Array.Empty<string>();
+    private bool recovering;
+
+    /// <summary>비정상 종료로 완성되지 못한 녹화가 저장 폴더에 있으면 한 번에 살리는 줄을 보여 준다.</summary>
+    private async Task CheckRecoverableAsync()
+    {
+        if (recovering) return;
+        var folder = RecordingFolder;
+        try
+        {
+            var found = FfmpegLocator.Find() is { } ffmpeg ? await Task.Run(() => SegmentFiles.FindRecoverableAsync(ffmpeg, folder)) : Array.Empty<string>();
+            if (recovering || folder != RecordingFolder) return;
+            recoverable = found;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException or System.ComponentModel.Win32Exception) { recoverable = Array.Empty<string>(); }
+        RecoveryText.Text = $"끝까지 저장되지 않은 녹화가 {recoverable.Length}개 있습니다.";
+        RecoveryBar.Visibility = recoverable.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void Recover_Click(object sender, RoutedEventArgs e)
+    {
+        if (recovering || recorder is not null || preparingRecording || captureBusy) return;
+        if (FfmpegLocator.Find() is not { } ffmpeg) { Status.Text = "FFmpeg를 찾을 수 없습니다. 앱 폴더 또는 PATH에 ffmpeg.exe가 필요합니다."; return; }
+        recovering = true; RecoveryButton.IsEnabled = false; RecordButton.IsEnabled = false; FolderButton.IsEnabled = false;
+        Status.Text = "녹화를 살리는 중입니다.";
+        int saved = 0; string? last = null, failure = null;
+        var folder = RecordingFolder;
+        try
+        {
+            foreach (var directory in recoverable)
+            {
+                try
+                {
+                    string? output = null;
+                    await Task.Run(() => SegmentFiles.RecoverAsync(ffmpeg, directory, extension => output = UniqueOutputPath(folder, "녹화-복구", extension.TrimStart('.'))));
+                    last = output; saved++;
+                }
+                catch (Exception ex) { failure = ex.Message; }
+            }
+        }
+        finally { recovering = false; RecoveryButton.IsEnabled = true; FolderButton.IsEnabled = true; UpdateVideoMode(); }
+        RefreshRecordings(); HighlightRecording(last);
+        await CheckRecoverableAsync();
+        Status.Text = (saved > 0 ? $"녹화 {saved}개를 살려 목록에 넣었습니다." : "") + (failure is null ? "" : " 살리지 못한 녹화는 그대로 두었습니다: " + failure);
     }
 
     private async void RefreshAudio_Click(object sender, RoutedEventArgs e) => await RefreshDevicesAsync();
@@ -764,7 +811,7 @@ public partial class MainWindow : Window
     }
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
-        if (recorder is not null || preparingRecording || previewBusy || captureBusy || drawingBusy) { e.Cancel = true; Status.Text = "먼저 녹화·캡처·카메라 준비를 마쳐 주세요."; return; }
+        if (recorder is not null || preparingRecording || previewBusy || captureBusy || drawingBusy || recovering) { e.Cancel = true; Status.Text = "먼저 녹화·캡처·카메라 준비를 마쳐 주세요."; return; }
         if (cameraSource is not null)
         {
             e.Cancel = true;

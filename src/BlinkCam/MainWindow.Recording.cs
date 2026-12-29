@@ -7,23 +7,27 @@ namespace BlinkCam;
 
 public partial class MainWindow
 {
-    private static readonly Dictionary<string, bool> gfxCaptureSupport = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, bool> ffmpegSupport = new(StringComparer.OrdinalIgnoreCase);
 
-    private static bool HasGfxCapture(string ffmpeg)
+    private static bool HasGfxCapture(string ffmpeg) => Supports(ffmpeg, "-hide_banner -filters", " gfxcapture ");
+    private static bool HasHybridFragments(string ffmpeg) => Supports(ffmpeg, "-hide_banner -h muxer=mp4", " hybrid_fragmented ");
+
+    private static bool Supports(string ffmpeg, string query, string feature)
     {
-        if (gfxCaptureSupport.TryGetValue(ffmpeg, out var known)) return known;
+        var key = ffmpeg + feature;
+        if (ffmpegSupport.TryGetValue(key, out var known)) return known;
         var supported = false;
         var conclusive = false;
         try
         {
-            var probe = new ProcessStartInfo(ffmpeg, "-hide_banner -filters") { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+            var probe = new ProcessStartInfo(ffmpeg, query) { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
             using var process = Process.Start(probe)!;
             var read = process.StandardOutput.ReadToEndAsync();
-            if (read.Wait(5000)) { supported = read.Result.Contains(" gfxcapture ", StringComparison.Ordinal); conclusive = true; }
+            if (read.Wait(5000)) { supported = read.Result.Contains(feature, StringComparison.Ordinal); conclusive = true; }
             else process.Kill(entireProcessTree: true);
         }
         catch { }
-        if (conclusive) gfxCaptureSupport[ffmpeg] = supported;
+        if (conclusive) ffmpegSupport[key] = supported;
         return supported;
     }
 
@@ -174,11 +178,14 @@ public partial class MainWindow
             foreach (var arg in gif ? new[] { "-c:v", "gif", "-loop", "0" } : avi ? new[] { "-c:v", "mpeg4", "-vtag", "xvid", "-q:v", new[] { "2", "4", "8" }[VideoQuality.SelectedIndex], "-pix_fmt", "yuv420p" } : new[] { "-c:v", "libx264", "-preset", "ultrafast", "-crf", ((ComboBoxItem)VideoQuality.SelectedItem).Tag.ToString()!, "-pix_fmt", "yuv420p" }) info.ArgumentList.Add(arg);
         if (UseTimeLimit.IsChecked == true) { info.ArgumentList.Add("-t"); info.ArgumentList.Add(seconds.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
         if (UseSizeLimit.IsChecked == true || wav) { info.ArgumentList.Add("-flush_packets"); info.ArgumentList.Add("1"); info.ArgumentList.Add("-fs"); info.ArgumentList.Add(((long)sizeMiB * 1024 * 1024).ToString(System.Globalization.CultureInfo.InvariantCulture)); }
+        foreach (var arg in RecordingPlan.ContainerArguments(extension, HasHybridFragments(ffmpeg))) info.ArgumentList.Add(arg);
         info.ArgumentList.Add("-n"); info.ArgumentList.Add(outputFile);
         WindowRefresher? windowRefresher = null;
         try
         {
             Directory.CreateDirectory(folder);
+            if (RecordingSpace.Free(folder) is { } free && free < RecordingSpace.Minimum)
+            { Status.Text = $"저장 공간이 부족합니다. {free / (1024 * 1024)}MB 남았습니다. 500MB 넘게 비운 뒤 다시 시작해 주세요."; return; }
             Func<IRecordingInput>? inputs = !systemAudio && !visualInput ? null : () =>
             {
                 var group = new BlinkRecordingInputs();
@@ -208,7 +215,9 @@ public partial class MainWindow
             try
             {
                 await session.Completion;
-                Status.Text = "녹화가 저장되었습니다." + audioNote;
+                Status.Text = (session.StoppedForSpace ? "저장 공간이 부족해 녹화를 마치고 저장했습니다."
+                    : session.Salvaged ? "녹화가 중간에 끊겨 그때까지의 내용을 저장했습니다." : "녹화가 저장되었습니다.")
+                    + (session.Interruption is { } reason ? $" ({reason})" : audioNote);
             }
             finally
             {
@@ -220,6 +229,7 @@ public partial class MainWindow
                 UpdateVideoMode();
                 RefreshRecordings();
                 HighlightRecording(outputFile);
+                _ = CheckRecoverableAsync();
             }
         }
         catch (Exception ex) { windowRefresher?.Dispose(); StopElapsed(); Status.Text = "녹화 실패: " + ex.Message; RecordButton.IsEnabled = true; StopButton.IsEnabled = false; }

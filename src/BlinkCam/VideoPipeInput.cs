@@ -71,6 +71,7 @@ internal sealed class BlinkRecordingInputs : IRecordingInput
     public IEnumerable<string> Arguments => throw new NotSupportedException();
     public IEnumerable<string> ArgumentsFor(string marker) => inputs[marker].Arguments;
     public Task Completion => completion.Task;
+    public string? Interruption => inputs.Values.Select(input => input.Interruption).FirstOrDefault(reason => reason is not null);
     public void Add(string marker, IRecordingInput input) => inputs.Add(marker, input);
     public void Start(long originTimestamp)
     {

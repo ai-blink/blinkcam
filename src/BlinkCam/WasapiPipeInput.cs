@@ -24,7 +24,9 @@ internal sealed class WasapiPipeInput : IRecordingInput
     private readonly string name = "blinkcam-audio-" + Guid.NewGuid().ToString("N");
     private int disposing, stopping;
     private long origin;
+    private readonly AudioTimeline timeline;
     public Task Completion => pump;
+    public string? Interruption => timeline.Interruption is { } reason ? "재생 장치가 끊겨 그 뒤로는 소리 없이 녹화했습니다: " + reason : null;
     public IEnumerable<string> Arguments { get; }
 
     public static (string Id, string Name)[] Enumerate()
@@ -52,10 +54,13 @@ internal sealed class WasapiPipeInput : IRecordingInput
             keepAlive = playback = new WasapiOut(endpoint, AudioClientShareMode.Shared, false, 20);
             playback.Init(new SilenceProvider(format));
             pipe = new NamedPipeServerStream(name, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            timeline = new AudioTimeline(pipe, format.SampleRate, format.BlockAlign, NowFrames, () => Volatile.Read(ref stopping) != 0);
             Arguments = new[] { "-thread_queue_size", "512", "-probesize", "32", "-analyzeduration", "0", "-f", raw, "-ar", format.SampleRate.ToString(), "-ac", format.Channels.ToString(), "-i", @"\\.\pipe\" + name };
         }
         catch { playback?.Dispose(); input?.Dispose(); endpoint.Dispose(); throw; }
     }
+
+    private long NowFrames() => (long)((Stopwatch.GetTimestamp() * (10_000_000d / Stopwatch.Frequency) - origin) * (format.SampleRate / 10_000_000d));
 
     public void Start(long originTimestamp)
     {
@@ -104,29 +109,7 @@ internal sealed class WasapiPipeInput : IRecordingInput
             await pipe.WaitForConnectionAsync(cancellation.Token);
             keepAlive.Play();
             capture = Task.Run(CapturePackets);
-            long writtenFrames = 0;
-            var silence = new byte[format.SampleRate / 100 * format.BlockAlign];
-            await foreach (var chunk in chunks.Reader.ReadAllAsync(cancellation.Token))
-            {
-                // Insert real timestamp gaps (including startup), and trim overlaps.
-                // A 2-frame tolerance avoids jitter corrections on ordinary contiguous packets.
-                var gap = chunk.Position - writtenFrames;
-                if (Math.Abs(gap) <= 2) gap = 0;
-                if (Math.Abs(gap) > format.SampleRate * (writtenFrames == 0 ? 20L : 5L)) throw new IOException("시스템 소리 장치의 시각이 허용 범위 밖으로 불연속입니다.");
-                try
-                {
-                    while (gap > 0)
-                    {
-                        int frames = (int)Math.Min(gap, silence.Length / format.BlockAlign);
-                        await pipe.WriteAsync(silence.AsMemory(0, frames * format.BlockAlign), cancellation.Token);
-                        gap -= frames; writtenFrames += frames;
-                    }
-                    var skip = (int)Math.Min(Math.Max(0, -gap), chunk.Data.Length / format.BlockAlign) * format.BlockAlign;
-                    await pipe.WriteAsync(chunk.Data.AsMemory(skip), cancellation.Token);
-                    writtenFrames += (chunk.Data.Length - skip) / format.BlockAlign;
-                }
-                catch (IOException) { return; } // FFmpeg reached its duration/size limit.
-            }
+            await timeline.RunAsync(chunks.Reader, cancellation.Token);
             pipe.Dispose();
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }

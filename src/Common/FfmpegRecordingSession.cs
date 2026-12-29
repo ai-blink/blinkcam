@@ -13,6 +13,8 @@ internal interface IRecordingInput : IAsyncDisposable
     Task Completion { get; }
     void Start(long originTimestamp);
     Task StopAsync();
+    /// <summary>녹화를 끝내지는 않았지만 알려야 할 문제(예: 재생 장치가 끊겨 무음으로 채움).</summary>
+    string? Interruption => null;
 }
 
 // Owns only the FFmpeg processes and files created for this recording.
@@ -35,18 +37,30 @@ internal sealed class FfmpegRecordingSession
     private IRecordingInput? liveInput;
     private Stopwatch? liveClock;
     private Exception? inputFailure;
+    private bool assembling;
+    private string? interruption;
+    private FileStream? folderLock;
+    private readonly Func<string, long?> freeSpace;
+    private readonly TimeSpan spaceInterval;
 
     public RecordingState State => (RecordingState)Volatile.Read(ref state);
     public Task Completion => completion.Task;
     public string RecoveryDirectory => directory;
+    /// <summary>녹화는 저장됐지만 도중에 끊긴 입력이 있거나 남은 구간만 살린 이유. 정상이면 null이다.</summary>
+    public string? Interruption => Volatile.Read(ref interruption) ?? liveInput?.Interruption;
+    /// <summary>중간에 끊겨 그때까지의 구간만 저장했는지.</summary>
+    public bool Salvaged { get; private set; }
+    public bool StoppedForSpace { get; private set; }
     public bool CanPause => extension != ".gif";
     public TimeSpan Elapsed => TimeSpan.FromMicroseconds(Interlocked.Read(ref completedMicroseconds)) + (liveClock?.Elapsed ?? TimeSpan.FromMicroseconds(Interlocked.Read(ref currentMicroseconds)));
     private void SetState(RecordingState value) => Volatile.Write(ref state, (int)value);
 
     public FfmpegRecordingSession(ProcessStartInfo template) : this(template, null) { }
 
-    public FfmpegRecordingSession(ProcessStartInfo template, Func<IRecordingInput>? inputFactory)
+    public FfmpegRecordingSession(ProcessStartInfo template, Func<IRecordingInput>? inputFactory, Func<string, long?>? freeSpace = null, TimeSpan? spaceInterval = null)
     {
+        this.freeSpace = freeSpace ?? RecordingSpace.Free;
+        this.spaceInterval = spaceInterval ?? TimeSpan.FromSeconds(1);
         this.inputFactory = inputFactory;
         executable = template.FileName;
         var input = template.ArgumentList.ToArray();
@@ -54,7 +68,7 @@ internal sealed class FfmpegRecordingSession
         output = Path.GetFullPath(input[^1]);
         if (File.Exists(output)) throw new IOException("출력 파일이 이미 존재합니다.");
         extension = Path.GetExtension(output).ToLowerInvariant();
-        directory = Path.Combine(Path.GetDirectoryName(output)!, ".blinkcam-session-" + Guid.NewGuid().ToString("N"));
+        directory = Path.Combine(Path.GetDirectoryName(output)!, SegmentFiles.FolderPrefix + Guid.NewGuid().ToString("N"));
         var options = new List<string>();
         for (int i = 0; i < input.Length - 1; i++)
         {
@@ -69,8 +83,30 @@ internal sealed class FfmpegRecordingSession
     {
         if (process is not null || segments.Count != 0 || completion.Task.IsCompleted) throw new InvalidOperationException("이미 시작한 녹화입니다.");
         Directory.CreateDirectory(directory);
-        try { StartSegment(); }
-        catch (Exception ex) { Fail(ex); throw; }
+        try { folderLock = SegmentFiles.Lock(directory); StartSegment(); }
+        catch (Exception ex) { _ = FailAsync(ex); throw; }
+        _ = WatchSpace();
+    }
+
+    /// <summary>디스크가 가득 차 파일이 깨지기 전에 정상 중지한다.</summary>
+    private async Task WatchSpace()
+    {
+        while (true)
+        {
+            await Task.WhenAny(Task.Delay(spaceInterval), completion.Task);
+            if (completion.Task.IsCompleted) return;
+            await gate.WaitAsync();
+            try
+            {
+                if (State is not (RecordingState.Recording or RecordingState.Paused)) continue;
+                var sizes = segments.Select(file => File.Exists(file) ? new FileInfo(file).Length : 0).ToArray();
+                if (freeSpace(directory) is not { } free || free >= RecordingSpace.Required(sizes)) continue;
+                StoppedForSpace = true;
+            }
+            finally { gate.Release(); }
+            try { await StopAsync(); } catch { /* 결과는 Completion으로 전달된다. */ }
+            return;
+        }
     }
 
     private void StartSegment()
@@ -137,6 +173,7 @@ internal sealed class FfmpegRecordingSession
     private async Task CloseInput()
     {
         var input = liveInput;
+        if (input?.Interruption is { } reason) Volatile.Write(ref interruption, reason);
         liveInput = null;
         if (input is not null) await input.DisposeAsync();
     }
@@ -182,9 +219,9 @@ internal sealed class FfmpegRecordingSession
             process = null;
             owned.Dispose();
             await CloseInput();
-            Fail(new TimeoutException("20초 동안 녹화 데이터를 받지 못했습니다."));
+            await FailAsync(new TimeoutException("20초 동안 녹화 데이터를 받지 못했습니다."));
         }
-        catch (Exception ex) { Fail(ex); }
+        catch (Exception ex) { await FailAsync(ex); }
         finally { gate.Release(); }
     }
 
@@ -197,12 +234,12 @@ internal sealed class FfmpegRecordingSession
             try
             {
                 if (process != owned) return;
-                await FinishSegment(false);
-                await FinalizeOutput();
+                try { await FinishSegment(false); await FinalizeOutput(); }
+                catch (Exception ex) { await FailAsync(ex); }
             }
             finally { gate.Release(); }
         }
-        catch (Exception ex) { Fail(ex); }
+        catch (Exception ex) { await FailAsync(ex); }
     }
 
     public async Task PauseAsync()
@@ -216,7 +253,7 @@ internal sealed class FfmpegRecordingSession
             if (LimitReached()) await FinalizeOutput();
             else SetState(RecordingState.Paused);
         }
-        catch (Exception ex) { if (State is RecordingState.Pausing or RecordingState.Finalizing) Fail(ex); throw; }
+        catch (Exception ex) { if (State is RecordingState.Pausing or RecordingState.Finalizing) await FailAsync(ex); if (!Salvaged) throw; }
         finally { gate.Release(); }
     }
 
@@ -227,7 +264,7 @@ internal sealed class FfmpegRecordingSession
         {
             if (State != RecordingState.Paused) throw new InvalidOperationException("일시정지 상태가 아닙니다.");
             try { StartSegment(); }
-            catch (Exception ex) { Fail(ex); throw; }
+            catch (Exception ex) { await FailAsync(ex); if (!Salvaged) throw; }
         }
         finally { gate.Release(); }
     }
@@ -242,7 +279,7 @@ internal sealed class FfmpegRecordingSession
             if (process is not null) await FinishSegment(true);
             await FinalizeOutput();
         }
-        catch (Exception ex) { Fail(ex); throw; }
+        catch (Exception ex) { await FailAsync(ex); if (!Salvaged) throw; }
         finally { gate.Release(); }
     }
 
@@ -288,7 +325,13 @@ internal sealed class FfmpegRecordingSession
                 throw new IOException("녹화 구간 저장 실패: " + error);
             // With -copyts FFmpeg's live progress subtracts input startup time.
             // Read the saved media timeline before calculating the next segment's limit.
-            if (liveInput is not null) Interlocked.Exchange(ref currentMicroseconds, await ReadMediaDuration(segments[^1]));
+            if (arguments.Contains("-copyts"))
+            {
+                // 길이를 못 읽어도 저장된 구간은 멀쩡하므로 진행 시각을 그대로 쓴다.
+                long saved = 0;
+                try { saved = await SegmentFiles.MeasureAsync(executable, segments[^1]); } catch (Exception ex) when (ex is IOException or TimeoutException) { }
+                if (saved > 0) Interlocked.Exchange(ref currentMicroseconds, saved);
+            }
             Interlocked.Add(ref completedMicroseconds, Interlocked.Read(ref currentMicroseconds));
             completedBytes += new FileInfo(segments[^1]).Length;
             Interlocked.Exchange(ref currentMicroseconds, 0);
@@ -307,58 +350,59 @@ internal sealed class FfmpegRecordingSession
         }
     }
 
-    private async Task<long> ReadMediaDuration(string file)
-    {
-        var info = NewProcess();
-        foreach (var arg in new[] { "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-i", file, "-map", "0", "-c", "copy", "-f", "null", "-" }) info.ArgumentList.Add(arg);
-        using var reader = Process.Start(info) ?? throw new IOException("저장한 녹화 길이를 확인할 수 없습니다.");
-        var error = ReadErrors(reader);
-        var output = reader.StandardOutput.ReadToEndAsync();
-        try { await reader.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15)); }
-        catch { reader.Kill(entireProcessTree: true); await reader.WaitForExitAsync(); throw; }
-        long duration = 0;
-        foreach (var line in (await output).Split('\n'))
-            if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.AsSpan(12), out var value)) duration = Math.Max(duration, value);
-        if (reader.ExitCode != 0 || duration <= 0) throw new IOException("저장한 녹화 길이 확인 실패: " + await error);
-        await error;
-        return duration;
-    }
-
     private async Task FinalizeOutput()
     {
         SetState(RecordingState.Finalizing);
-        if (segments.Count == 1) File.Move(segments[0], output, overwrite: false);
-        else
-        {
-            // Generated basenames only: no user path is inserted into ffconcat syntax.
-            var manifest = Path.Combine(directory, "parts.ffconcat");
-            await File.WriteAllLinesAsync(manifest, new[] { "ffconcat version 1.0" }.Concat(segments.Select(p => "file '" + Path.GetFileName(p) + "'")));
-            var info = NewProcess();
-            foreach (var arg in new[] { "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "1", "-i", manifest, "-c", "copy", "-n", output }) info.ArgumentList.Add(arg);
-            using var merge = Process.Start(info) ?? throw new IOException("녹화 구간 연결을 시작할 수 없습니다.");
-            var mergeErrors = ReadErrors(merge);
-            var stdout = merge.StandardOutput.ReadToEndAsync();
-            try { await merge.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2)); }
-            catch (TimeoutException) { merge.Kill(entireProcessTree: true); await merge.WaitForExitAsync(); throw; }
-            await stdout;
-            var error = await mergeErrors;
-            if (merge.ExitCode != 0) throw new IOException("녹화 구간 연결 실패: " + error);
-        }
+        assembling = true;
+        await SegmentFiles.AssembleAsync(executable, directory, segments, output);
+        Complete();
+    }
+
+    private void Complete()
+    {
+        ReleaseFolder();
         SetState(RecordingState.Completed);
         completion.TrySetResult();
     }
 
-    private void Fail(Exception error)
+    private void ReleaseFolder()
     {
-        SetState(RecordingState.Failed);
-        liveClock = null;
-        _ = CompleteFailure(error);
+        folderLock?.Dispose(); folderLock = null;
+        // 쓰지 못한 구간이 남아 있으면 지워지지 않는다.
+        SegmentFiles.DeleteIfEmpty(directory);
     }
 
-    private async Task CompleteFailure(Exception error)
+    private async Task FailAsync(Exception error)
     {
+        if (completion.Task.IsCompleted) return;
+        liveClock = null;
         try { if (process is null) await CloseInput(); }
         catch (Exception cleanup) { error = new AggregateException(error, cleanup); }
-        completion.TrySetException(new IOException(error.Message + Environment.NewLine + "복구할 구간: " + directory, error));
+        try
+        {
+            if (await SalvageAsync())
+            {
+                Salvaged = true;
+                Volatile.Write(ref interruption, error.Message);
+                Complete();
+                return;
+            }
+        }
+        catch (Exception salvage) { error = new AggregateException(error.Message, error, salvage); }
+        ReleaseFolder();
+        SetState(RecordingState.Failed);
+        completion.TrySetException(new IOException(error.Message + (Directory.Exists(directory) ? Environment.NewLine + "복구할 구간: " + directory : ""), error));
+    }
+
+    /// <summary>마지막 구간이 실패해도 앞에서 저장된 구간과, 끊긴 구간 중 읽히는 부분을 완성 파일로 만든다.</summary>
+    private async Task<bool> SalvageAsync()
+    {
+        // 연결 자체가 실패했으면 같은 일을 반복하지 않고 구간을 모두 남긴다.
+        if (assembling || process is not null || segments.Count == 0 || File.Exists(output)) return false;
+        SetState(RecordingState.Finalizing);
+        var usable = await SegmentFiles.UsableAsync(executable, segments);
+        if (usable.Count == 0) return false;
+        await SegmentFiles.AssembleAsync(executable, directory, usable, output);
+        return true;
     }
 }

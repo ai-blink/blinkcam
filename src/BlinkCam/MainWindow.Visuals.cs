@@ -151,7 +151,7 @@ public partial class MainWindow
     {
         foreach (var monitor in DisplayTargets.Enumerate()) VideoDevice.Items.Add(new ComboBoxItem { Content = monitor.Name, Tag = monitor });
         drawing.Changed += () => drawingPixels = drawing.Pixels();
-        Loaded += (_, _) => { if (!devicesLoaded) RefreshAudio_Click(this, new RoutedEventArgs()); };
+        Loaded += (_, _) => { if (!devicesLoaded) RefreshAudio_Click(this, new RoutedEventArgs()); _ = CheckRecoverableAsync(); };
         previewTimer.Tick += (_, _) =>
         {
             if (cameraSource is null) return;
@@ -331,7 +331,7 @@ public partial class MainWindow
 
     private async void Record_Click(object sender, RoutedEventArgs e)
     {
-        if (preparingRecording || previewBusy || captureBusy || drawingBusy || recorder is not null) return;
+        if (preparingRecording || previewBusy || captureBusy || drawingBusy || recovering || recorder is not null) return;
         ClearRegionMarker(); // 녹화 직전까지만 표시한다.
         preparingRecording = true; RecordButton.IsEnabled = false;
         SetEditingEnabled(false);
@@ -350,7 +350,7 @@ public partial class MainWindow
 
     private async void Capture_Click(object sender, RoutedEventArgs e)
     {
-        if (preparingRecording || previewBusy || captureBusy || drawingBusy || recorder is not null) return;
+        if (preparingRecording || previewBusy || captureBusy || drawingBusy || recovering || recorder is not null) return;
         var tag = (VideoDevice.SelectedItem as ComboBoxItem)?.Tag;
         if (targetNeedsConfirmation || VideoDevice.SelectedIndex < 0 || ReferenceEquals(tag, AudioOnly) || ReferenceEquals(tag, SystemAudioOnly)) { Status.Text = "캡처할 영상 대상을 선택해 주세요."; return; }
         if (tag is WindowTarget target && !WindowTargets.Enumerate().Any(item => item.Handle == target.Handle && item.ProcessId == target.ProcessId)) { Status.Text = "선택한 창이 닫혔습니다. 다시 선택해 주세요."; return; }
