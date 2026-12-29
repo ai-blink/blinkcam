@@ -16,7 +16,8 @@ BlinkCam 자체의 라이선스가 아니다.
 2. NAudio 2.2.1 (NAudio.Core.dll, NAudio.Wasapi.dll)
    - 라이선스: MIT. Copyright Mark Heath. 전문은 NAudio-MIT.txt
 
-3. .NET 런타임 10.0.13, Windows Desktop 런타임 10.0.13 (WPF 포함)
+3. .NET 런타임 10.0.14, Windows Desktop 런타임 10.0.14 (WPF 포함)
    - 라이선스: MIT. Copyright .NET Foundation and Contributors.
      전문은 dotnet-runtime-MIT.txt, WindowsDesktop-MIT.txt
-   - .NET에 포함된 제3자 구성요소 고지: dotnet-ThirdPartyNotices.txt
+   - .NET에 포함된 제3자 구성요소 고지: dotnet-runtime-ThirdPartyNotices.txt(런타임 10.0.14 패키지 원문),
+     dotnet-ThirdPartyNotices.txt
