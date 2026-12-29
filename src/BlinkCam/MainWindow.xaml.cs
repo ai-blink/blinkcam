@@ -355,8 +355,10 @@ public partial class MainWindow : Window
     private void ShowRecordingControls()
     {
         if (recordingControls is not null || !IsVisible) return;
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 4, 8, 4) };
-        var state = new TextBlock { Width = 98, FontSize = 12,
+        // 화면 배율을 키우면 함께 커지고, 줄여도 안구 마우스로 누를 크기 아래로는 작아지지 않는다.
+        var scale = Math.Max(1, ((System.Windows.Media.ScaleTransform)UiRoot.LayoutTransform).ScaleX);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8), LayoutTransform = new System.Windows.Media.ScaleTransform(scale, scale) };
+        var state = new TextBlock { Width = 120, MaxHeight = 60, FontSize = 13, TextWrapping = TextWrapping.Wrap,
             TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
         var stateStyle = new Style(typeof(TextBlock));
         stateStyle.Setters.Add(new Setter(TextBlock.ForegroundProperty, new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(243, 153, 169))));
@@ -370,15 +372,16 @@ public partial class MainWindow : Window
         row.Children.Add(time);
         foreach (var original in new[] { StopButton, PauseButton })
         {
-            var button = new Button { MinWidth = 120, Height = 36, MinHeight = 36, FontSize = 14,
-                Style = (Style)FindResource("QuietAction"), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 6, 0), ContentTemplate = original.ContentTemplate };
+            // 중지와 일시정지를 잘못 누르지 않도록 크게 만들고 사이를 띄운다.
+            var button = new Button { MinWidth = 160, Height = 64, FontSize = 16,
+                Style = (Style)FindResource("QuietAction"), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 24, 0), ContentTemplate = original.ContentTemplate };
             button.SetBinding(BackgroundProperty, new System.Windows.Data.Binding("Background") { Source = original });
             button.SetBinding(ContentControl.ContentProperty, new System.Windows.Data.Binding("Content") { Source = original });
             button.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding("IsEnabled") { Source = original });
             button.Click += (_, _) => { if (original.IsEnabled) original.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); };
             row.Children.Add(button);
         }
-        var back = new Button { Content = "설정으로", MinWidth = 90, Height = 36, MinHeight = 36, FontSize = 14, Padding = new Thickness(10,4,10,4), Margin = new Thickness(0) };
+        var back = new Button { Content = "설정으로", MinWidth = 110, Height = 64, FontSize = 14, Padding = new Thickness(10,4,10,4), Margin = new Thickness(0) };
         back.Style = (Style)FindResource("QuietAction");
         back.ToolTip = "녹화를 계속하면서 설정 화면으로 돌아갑니다";
         back.Click += (_, _) => ReturnToSettings(); row.Children.Add(back);
@@ -388,7 +391,7 @@ public partial class MainWindow : Window
             WindowStartupLocation = WindowStartupLocation.Manual, Left = Left, Top = Top };
         recordingControls.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/BlinkCam;component/Controls.xaml", UriKind.Relative) });
         System.Windows.Shell.WindowChrome.SetWindowChrome(recordingControls, new System.Windows.Shell.WindowChrome {
-            CaptionHeight = 44, ResizeBorderThickness = new Thickness(0), GlassFrameThickness = new Thickness(0), CornerRadius = new CornerRadius(5) });
+            CaptionHeight = 80 * scale, ResizeBorderThickness = new Thickness(0), GlassFrameThickness = new Thickness(0), CornerRadius = new CornerRadius(5) });
         foreach (var action in row.Children.OfType<Button>())
         {
             System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(action, true);
