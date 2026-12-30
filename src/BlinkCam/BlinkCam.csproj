@@ -15,4 +15,10 @@
   <ItemGroup><Content Include="licenses\*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /><Content Include="..\..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
   <ItemGroup><Compile Include="..\Common\FfmpegLocator.cs" Link="FfmpegLocator.cs" /><Compile Include="..\Common\FfmpegTool.cs" Link="FfmpegTool.cs" /><Compile Include="..\Common\LoopbackRecorder.cs" Link="LoopbackRecorder.cs" /><Compile Include="..\Common\KoreanSearch.cs" Link="KoreanSearch.cs" /><Compile Include="..\Common\RecordingSort.cs" Link="RecordingSort.cs" /><Compile Include="..\Common\RecordingPlan.cs" Link="RecordingPlan.cs" /><Compile Include="..\Common\RecordingSpace.cs" Link="RecordingSpace.cs" /><Compile Include="..\Common\SegmentFiles.cs" Link="SegmentFiles.cs" /><Compile Include="..\Common\AudioTimeline.cs" Link="AudioTimeline.cs" /><Compile Include="..\Common\ChildProcesses.cs" Link="ChildProcesses.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\Common\FfmpegRecordingSession.cs" Link="FfmpegRecordingSession.cs" /><Compile Include="..\Common\DirectShowDevices.cs" Link="DirectShowDevices.cs" /><PackageReference Include="NAudio.Wasapi" Version="2.2.1" /></ItemGroup>
+
+  <!-- FFmpeg는 사용자가 따로 받는다. 배포 폴더에 섞여 들어가면 게시를 멈춘다. -->
+  <Target Name="RejectBundledFfmpeg" AfterTargets="Publish">
+    <ItemGroup><BundledFfmpeg Include="$(PublishDir)**\ffmpeg*.exe;$(PublishDir)**\ffprobe*.exe;$(PublishDir)**\ffplay*.exe" /></ItemGroup>
+    <Error Condition="'@(BundledFfmpeg)' != ''" Text="배포 폴더에 FFmpeg 실행 파일이 있습니다: @(BundledFfmpeg)" />
+  </Target>
 </Project>
