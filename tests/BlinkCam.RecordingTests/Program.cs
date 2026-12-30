@@ -5,6 +5,14 @@ using System.Globalization;
 using System.Reflection;
 using System.Threading.Channels;
 
+if (Path.GetFileName(Environment.ProcessPath)!.Equals("ffmpeg.exe", StringComparison.OrdinalIgnoreCase))
+{
+    // 기능이 빠진 FFmpeg를 흉내 낸다. 옆에 있는 fake.txt의 첫 줄이 버전, 나머지가 기능이다.
+    var fake = File.ReadAllLines(Path.Combine(Path.GetDirectoryName(Environment.ProcessPath)!, "fake.txt"));
+    if (args.Contains("-version")) Console.WriteLine(fake[0]);
+    foreach (var feature in fake.Skip(1)) if (args.Contains("-h") == feature.StartsWith('-')) Console.WriteLine(feature.StartsWith('-') ? feature + "  설명" : $" V..... {feature}  설명");
+    return 0;
+}
 // 화면·소리 장치 없이 FFmpeg 합성 입력(lavfi)만으로 녹화 저장을 시험한다.
 // FFmpeg는 BLINKCAM_FFMPEG 환경 변수, 없으면 앱과 같은 규칙으로 찾는다.
 // 컴퓨터가 바쁘면 모든 것이 늦어진다. 그래서 «몇 초 안»이 아니라 FFmpeg가 실제로 기록한 길이와 실제로 산 시간으로 판정한다.
@@ -139,6 +147,59 @@ await Case("규칙: 구간을 이을 공간까지 남긴다", _ =>
     Check(RecordingSpace.Required([]) == RecordingSpace.Minimum && RecordingSpace.Required([700]) == RecordingSpace.Minimum && RecordingSpace.Required([700, 300]) == RecordingSpace.Minimum + 1000, "필요 공간");
     Check(RecordingSpace.Free(root) > 0 && RecordingSpace.Free(Path.Combine(root, "없는 폴더")) is null, "남은 공간 조회");
     return Task.CompletedTask;
+});
+
+// ---- 사용자가 따로 받은 FFmpeg
+var features = new[] { "gdigrab", "dshow", "libx264", "gif", "mpeg4", "png", "aac", "libmp3lame", "pcm_s16le", "pad", "scale", "overlay", "setpts", "volume", "amix", "alimiter", "aresample", "asetpts",
+    "-stats_period", "-fps_mode[:<stream_spec>]", "-enc_time_base[:<stream_spec>] <ratio>", "-shortest_buf_duration" };
+string Fake(string folder, string name, string version, IEnumerable<string> supported)
+{
+    var directory = Directory.CreateDirectory(Path.Combine(folder, name)).FullName; var program = "BlinkCam.RecordingTests";
+    foreach (var file in new[] { ".dll", ".runtimeconfig.json", ".deps.json" }) File.Copy(Path.Combine(AppContext.BaseDirectory, program + file), Path.Combine(directory, program + file));
+    File.Copy(Path.Combine(AppContext.BaseDirectory, program + ".exe"), Path.Combine(directory, "ffmpeg.exe"));
+    File.WriteAllLines(Path.Combine(directory, "fake.txt"), supported.Prepend(version));
+    return Path.Combine(directory, "ffmpeg.exe");
+}
+async Task WithPath(string value, Func<Task> body)
+{
+    var original = Environment.GetEnvironmentVariable("PATH");
+    try { Environment.SetEnvironmentVariable("PATH", value); await body(); } finally { Environment.SetEnvironmentVariable("PATH", original); }
+}
+await Case("FFmpeg: 실제 FFmpeg에서 앱이 쓰는 기능을 모두 알아본다", async folder =>
+{
+    var tool = await FfmpegTool.InspectAsync(ffmpeg);
+    Check(tool.Problem == FfmpegProblem.None && tool.Limits() is null, $"{tool.Problem} {tool.Limits()}");
+    Check(tool.Guide(Template(Path.Combine(folder, "녹화.mp4")).ArgumentList) is null, "쓸 수 있는데 막음");
+});
+await Case("FFmpeg: 없으면 받는 방법을, 고른 파일이 사라졌으면 다시 고르라고 알린다", folder => WithPath("", async () =>
+{
+    var none = await FfmpegTool.FindAsync(null);
+    Check(none is { Problem: FfmpegProblem.NotFound, Path: null } && none.Guide([])!.Contains("내려받아"), "없음");
+    var gone = Path.Combine(folder, "ffmpeg.exe");
+    Check((await FfmpegTool.FindAsync(gone)).Guide([], gone)!.Contains("다시 골라"), "사라짐");
+}));
+await Case("FFmpeg: 잘못된 파일을 고르면 이유를 알리고, 다른 이름의 파일은 실행하지 않는다", async folder =>
+{
+    var other = Path.ChangeExtension(Fake(folder, "다른 이름", "ffmpeg version 9", features), null) + "-설치.exe"; File.Move(Path.Combine(Path.GetDirectoryName(other)!, "ffmpeg.exe"), other);
+    Check((await FfmpegTool.InspectAsync(other)).Problem == FfmpegProblem.WrongName, "이름이 다름");
+    var broken = Path.Combine(folder, "ffmpeg.exe"); await File.WriteAllTextAsync(broken, "실행 파일이 아님");
+    var tool = await FfmpegTool.InspectAsync(broken); Check(tool.Problem == FfmpegProblem.CannotRun && tool.Guide([])!.Contains("실행되지 않습니다"), "깨진 파일");
+    Check((await FfmpegTool.InspectAsync(Fake(folder, "다른 프로그램", "안녕하세요", features))).Problem == FfmpegProblem.CannotRun, "FFmpeg가 아닌 프로그램");
+});
+await Case("FFmpeg: 지금 할 일에 필요한 기능이 빠졌을 때만 막는다", async folder =>
+{
+    var limited = await FfmpegTool.InspectAsync(Fake(folder, "일부", "ffmpeg version 9", features.Where(use => use is not ("libx264" or "-shortest_buf_duration"))));
+    var recording = limited.Guide(["-filter_complex", "[0:v]pad=2:2[base];[a0]amix=inputs=1,alimiter=limit=1[aout]", "-shortest_buf_duration", "0.1", "-c:v", "libx264"]);
+    Check(recording!.Contains("MP4·MKV 녹화") && recording.Contains("libx264") && recording.Contains("-shortest_buf_duration") && !recording.Contains("alimiter"), recording);
+    Check(limited.Guide(["-c:v", "gif"]) is null && limited.Guide(["-f", "dshow"]) is null && limited.Limits() is not null, "필요 없는 기능 때문에 막음");
+    Check((await FfmpegTool.InspectAsync(Fake(folder, "필터", "ffmpeg version 9", features.Except(["alimiter", "dshow"])))).Missing(["-f", "dshow", "-filter_complex", "[0:a]volume=1[a0];[a0]amix=inputs=1,alimiter=limit=1[aout]"]).Order().SequenceEqual(["alimiter", "dshow"]), "필터·장치");
+});
+await Case("FFmpeg: 새로 고른 파일이 기능이 빠진 옛 파일에 가려지지 않는다", async folder =>
+{
+    var full = Fake(folder, "전체", "ffmpeg version 9", features); var limited = Fake(folder, "일부", "ffmpeg version 4", features.Except(["libx264"]));
+    await WithPath(Path.GetDirectoryName(full)!, async () => Check((await FfmpegTool.FindAsync(limited)).Path == full, "기능이 더 많은 PATH의 파일을 써야 함"));
+    await WithPath(Path.GetDirectoryName(limited)!, async () => Check((await FfmpegTool.FindAsync(full)).Path == full, "고른 파일을 써야 함"));
+    await WithPath("", async () => Check((await FfmpegTool.FindAsync(limited)).Path == limited, "하나뿐이면 그것을 써야 함"));
 });
 
 // ---- 소리 장치 끊김

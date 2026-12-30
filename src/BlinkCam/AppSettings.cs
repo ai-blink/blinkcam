@@ -38,6 +38,7 @@ internal sealed record AppSettings(string RecordingFolder)
     public int CameraProfile { get; init; } = 1;
     public double UiScale { get; init; } = 0.85;
     public int OutputSize { get; init; }
+    public string? FfmpegPath { get; init; }
     // 자동 저장이 사용자 설정을 덮어쓰지 않도록 시험 프로세스는 자기 경로를 지정한다.
     internal static string? PathOverride { get; set; }
     private static string SettingsPath => PathOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BlinkCam", "settings.json");

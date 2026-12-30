@@ -63,6 +63,10 @@ try
         throw new Exception("카메라·그리기·출력 크기 설정 복원 실패");
     if (old!.IncludeCamera || old.CameraDevice is not null || old.CameraCorner != 3 || old.CameraWidth != "320" || old.CameraProfile != 1 || old.IncludeDrawing || old.OutputSize != 0)
         throw new Exception("기존 설정의 카메라·그리기 기본값 호환 실패");
+    if (old.FfmpegPath is not null) throw new Exception("0.1.0 설정에는 고른 FFmpeg가 없어야 함");
+    var chosenSetting = Path.Combine(root, "받은 파일", "ffmpeg.exe");
+    new AppSettings(second) { FfmpegPath = chosenSetting }.Save(config);
+    if (AppSettings.Load(config)!.FfmpegPath != chosenSetting) throw new Exception("고른 FFmpeg 위치 복원 실패");
     Console.WriteLine("카메라 장치·해상도·합성 위치/크기·그림·출력 크기 설정 및 이전 설정 호환 통과");
     var originalPath = Environment.GetEnvironmentVariable("PATH");
     try
@@ -76,15 +80,28 @@ try
         File.WriteAllText(pathExecutable, "test");
         Environment.SetEnvironmentVariable("PATH", pathDirectory);
         if (FfmpegLocator.Find() != pathExecutable) throw new Exception("PATH의 FFmpeg를 찾지 못했습니다.");
+        var chosenExecutable = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "고른 폴더")).FullName, "ffmpeg.exe");
+        File.WriteAllText(chosenExecutable, "test");
+        if (FfmpegLocator.Find(chosenExecutable) != chosenExecutable) throw new Exception("고른 FFmpeg가 PATH보다 우선되지 않았습니다.");
+        if (FfmpegLocator.Find(chosenExecutable + ".없음") != pathExecutable) throw new Exception("고른 파일이 사라졌을 때 PATH를 보지 않았습니다.");
         File.WriteAllText(localExecutable, "test");
         try
         {
+            if (!FfmpegLocator.Candidates(chosenExecutable).SequenceEqual([localExecutable, chosenExecutable, pathExecutable])) throw new Exception("앱 폴더, 고른 파일, PATH 순서가 아닙니다.");
             if (FfmpegLocator.Find() != localExecutable) throw new Exception("앱 폴더의 FFmpeg가 우선되지 않았습니다.");
         }
         finally { File.Delete(localExecutable); }
         // 앱 폴더와 PATH 말고 특정 PC에만 있는 폴더를 뒤지지 않는다.
         File.Delete(pathExecutable);
         if (FfmpegLocator.Find() is { } unexpected) throw new Exception("정해지지 않은 곳에서 FFmpeg를 찾음: " + unexpected);
+        var originalDirectory = Environment.CurrentDirectory;
+        try
+        {
+            Environment.CurrentDirectory = Path.GetDirectoryName(chosenExecutable)!;
+            Environment.SetEnvironmentVariable("PATH", ".;;ffmpeg;\\");
+            if (FfmpegLocator.Find("ffmpeg.exe") is not null) throw new Exception("현재 작업 폴더의 ffmpeg.exe를 찾았습니다.");
+        }
+        finally { Environment.CurrentDirectory = originalDirectory; }
         Console.WriteLine("FFmpeg 탐색 우선순위 통과");
     }
     finally { Environment.SetEnvironmentVariable("PATH", originalPath); }

@@ -83,7 +83,7 @@ public partial class MainWindow
                 var region = CurrentRegion();
                 var factor = Math.Min(640d / region.Width, 360d / region.Height);
                 int width = Math.Max(2, (int)(region.Width * factor) / 2 * 2), height = Math.Max(2, (int)(region.Height * factor) / 2 * 2);
-                var previewFfmpeg = FfmpegLocator.Find()!;
+                var previewFfmpeg = recordingFfmpeg!;
                 var info = new ProcessStartInfo(previewFfmpeg) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
                 foreach (var arg in new[] { "-hide_banner", "-loglevel", "error" }) info.ArgumentList.Add(arg);
                 if (tag is WindowTarget gfxTarget && HasGfxCapture(previewFfmpeg))
@@ -187,7 +187,7 @@ public partial class MainWindow
         }
         await StopCameraAsync();
         CameraStatus.Text = "카메라 입력 준비 중 · 최대 15초";
-        var source = new CameraPreviewSource(FfmpegLocator.Find() ?? throw new IOException("FFmpeg가 필요합니다."), device.Id, profile.Width, profile.Height, profile.Fps);
+        var source = new CameraPreviewSource(await ReadyFfmpegAsync("-f", "dshow", "-vf", "scale=,pad=") ?? throw new IOException("FFmpeg가 필요합니다. 주 화면의 안내를 봐 주세요."), device.Id, profile.Width, profile.Height, profile.Fps);
         cameraSource = source;
         try { await source.WaitReadyAsync(); previewTimer.Start(); CameraImage.Source = CameraBitmap(source); CameraStatus.Text = "카메라 미리보기 중"; }
         catch { cameraSource = null; await source.DisposeAsync(); throw; }
@@ -267,7 +267,7 @@ public partial class MainWindow
         var tag = (VideoDevice.SelectedItem as ComboBoxItem)?.Tag;
         if (tag is DirectShowDevice camera) { await EnsureCameraAsync(camera); return CameraBitmap(cameraSource!); }
         var region = CurrentRegion();
-        var ffmpeg = FfmpegLocator.Find() ?? throw new IOException("FFmpeg가 필요합니다.");
+        var ffmpeg = await ReadyFfmpegAsync("-f", "gdigrab", "-c:v", "png") ?? throw new IOException("FFmpeg가 필요합니다. 위 안내를 봐 주세요.");
         var info = new ProcessStartInfo(ffmpeg) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (var arg in new[] { "-hide_banner", "-loglevel", "error" }) info.ArgumentList.Add(arg);
         if (tag is WindowTarget gfxWindow && HasGfxCapture(ffmpeg))

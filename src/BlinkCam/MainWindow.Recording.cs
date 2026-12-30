@@ -34,14 +34,14 @@ public partial class MainWindow
     private static string GfxWindowSource(WindowTarget window, string fps, string cursor, bool sharedClock = false) =>
         RecordingPlan.WindowSource($"gfxcapture=hwnd=0x{window.Handle.ToInt64():x}:max_framerate={fps}:capture_cursor={cursor}", fps, sharedClock);
 
+    private string? recordingFfmpeg; // 지금 녹화에 쓰는 FFmpeg. 미리보기도 같은 것을 쓴다.
     private string? recordingNote; // 녹화 중 상태 문구 옆에 붙는 짧은 안내(예: 시스템 소리 없음).
 
     private async Task RecordAsync()
     {
         if (recorder is not null) return;
         if (targetNeedsConfirmation || VideoDevice.SelectedIndex < 0) { Status.Text = "녹화 대상을 다시 선택해 주세요."; return; }
-        var ffmpeg = FfmpegLocator.Find();
-        if (ffmpeg is null) { Status.Text = "FFmpeg를 찾을 수 없습니다. 앱 폴더 또는 PATH에 ffmpeg.exe가 필요합니다."; return; }
+        if (await ReadyFfmpegAsync() is not { } ffmpeg) return;
         var folder = RecordingFolder;
         var videoTag = (VideoDevice.SelectedItem as ComboBoxItem)?.Tag;
         var systemOnly = ReferenceEquals(videoTag, SystemAudioOnly);
@@ -180,6 +180,8 @@ public partial class MainWindow
         if (UseSizeLimit.IsChecked == true || wav) { info.ArgumentList.Add("-flush_packets"); info.ArgumentList.Add("1"); info.ArgumentList.Add("-fs"); info.ArgumentList.Add(((long)sizeMiB * 1024 * 1024).ToString(System.Globalization.CultureInfo.InvariantCulture)); }
         foreach (var arg in RecordingPlan.ContainerArguments(extension, HasHybridFragments(ffmpeg))) info.ArgumentList.Add(arg);
         info.ArgumentList.Add("-n"); info.ArgumentList.Add(outputFile);
+        // 고른 형식과 입력에 필요한 기능이 이 FFmpeg에 있는지 시작 전에 본다. -stats_period는 녹화 세션이 붙인다.
+        if (await ReadyFfmpegAsync(info.ArgumentList.Append("-stats_period").ToArray()) is null) return;
         WindowRefresher? windowRefresher = null;
         try
         {
@@ -200,7 +202,7 @@ public partial class MainWindow
             };
             var session = new FfmpegRecordingSession(info, inputs);
             session.Start();
-            recorder = session;
+            recorder = session; recordingFfmpeg = ffmpeg;
             if (windowGfx) windowRefresher = new WindowRefresher(targetWindow!.Handle);
             RecordButton.IsEnabled = false; StopButton.IsEnabled = true; CaptureButton.IsEnabled = false; OutputFormat.IsEnabled = false; AudioFormat.IsEnabled = false; VideoQuality.IsEnabled = false; FrameRate.IsEnabled = false; DrawCursor.IsEnabled = false; RegionSettings.IsEnabled = false; AudioDevice.IsEnabled = false; AudioDevice2.IsEnabled = false; AudioGain1.IsEnabled = false; AudioGain2.IsEnabled = false; VideoDevice.IsEnabled = false; AudioRefreshButton.IsEnabled = false; WindowRefreshButton.IsEnabled = false; TimeSettings.IsEnabled = false; FolderButton.IsEnabled = false;
             var noAudio = !gif && gains.Count == 0;

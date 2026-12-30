@@ -39,6 +39,7 @@ public partial class MainWindow : Window
             if (AppSettings.Load() is { } settings)
             {
                 RecordingFolder = settings.RecordingFolder;
+                chosenFfmpeg = settings.FfmpegPath;
                 UiScalePicker.SelectedIndex = Array.FindIndex(new[] { .75, .85, 1, 1.1, 1.25 }, scale => Math.Abs(scale - settings.UiScale) < .001);
                 if (UiScalePicker.SelectedIndex < 0) UiScalePicker.SelectedIndex = 1;
                 savedAudio1 = settings.AudioDevice1; savedAudio2 = settings.AudioDevice2;
@@ -559,7 +560,7 @@ public partial class MainWindow : Window
         IncludeCamera = IncludeCamera.IsChecked == true,
         CameraDevice = ((CameraOverlayDevice.SelectedItem as ComboBoxItem)?.Tag as DirectShowDevice)?.Id ?? savedCamera,
         CameraCorner = CameraCorner.SelectedIndex, CameraWidth = CameraWidth.Text, IncludeDrawing = IncludeDrawing.IsChecked == true,
-        UiScale = ((System.Windows.Media.ScaleTransform)UiRoot.LayoutTransform).ScaleX, CameraProfile = CameraProfile.SelectedIndex, OutputSize = OutputSize.SelectedIndex,
+        UiScale = ((System.Windows.Media.ScaleTransform)UiRoot.LayoutTransform).ScaleX, CameraProfile = CameraProfile.SelectedIndex, OutputSize = OutputSize.SelectedIndex, FfmpegPath = chosenFfmpeg,
         AudioDevice1 = devicesLoaded ? ((AudioDevice.SelectedItem as ComboBoxItem)?.Tag as DirectShowDevice)?.Id : savedAudio1,
         AudioDevice2 = devicesLoaded ? ((AudioDevice2.SelectedItem as ComboBoxItem)?.Tag as DirectShowDevice)?.Id : savedAudio2
     };
@@ -630,7 +631,7 @@ public partial class MainWindow : Window
         var folder = RecordingFolder;
         try
         {
-            var found = FfmpegLocator.Find() is { } ffmpeg ? await Task.Run(() => SegmentFiles.FindRecoverableAsync(ffmpeg, folder)) : Array.Empty<string>();
+            var found = (await FfmpegTool.FindAsync(chosenFfmpeg)) is { Problem: FfmpegProblem.None, Path: { } ffmpeg } ? await Task.Run(() => SegmentFiles.FindRecoverableAsync(ffmpeg, folder)) : Array.Empty<string>();
             if (recovering || folder != RecordingFolder) return;
             recoverable = found;
         }
@@ -642,13 +643,13 @@ public partial class MainWindow : Window
     private async void Recover_Click(object sender, RoutedEventArgs e)
     {
         if (recovering || recorder is not null || preparingRecording || captureBusy) return;
-        if (FfmpegLocator.Find() is not { } ffmpeg) { Status.Text = "FFmpeg를 찾을 수 없습니다. 앱 폴더 또는 PATH에 ffmpeg.exe가 필요합니다."; return; }
         recovering = true; RecoveryButton.IsEnabled = false; RecordButton.IsEnabled = false; FolderButton.IsEnabled = false;
         Status.Text = "녹화를 살리는 중입니다.";
         int saved = 0; string? last = null, failure = null;
         var folder = RecordingFolder;
         try
         {
+            if (await ReadyFfmpegAsync() is not { } ffmpeg) return;
             foreach (var directory in recoverable)
             {
                 try
@@ -670,8 +671,6 @@ public partial class MainWindow : Window
 
     private async Task RefreshDevicesAsync()
     {
-        var ffmpeg = FfmpegLocator.Find();
-        if (ffmpeg is null) { Status.Text = "FFmpeg를 찾을 수 없습니다. 앱 폴더 또는 PATH에 ffmpeg.exe가 필요합니다."; return; }
         var needsSelection = targetNeedsConfirmation;
         var previousAudio1 = devicesLoaded ? ((AudioDevice.SelectedItem as ComboBoxItem)?.Tag as DirectShowDevice)?.Id : savedAudio1;
         var previousAudio2 = devicesLoaded ? ((AudioDevice2.SelectedItem as ComboBoxItem)?.Tag as DirectShowDevice)?.Id : savedAudio2;
@@ -686,6 +685,7 @@ public partial class MainWindow : Window
         FolderButton.IsEnabled = false;
         try
         {
+            if (await ReadyFfmpegAsync("-f", "dshow") is not { } ffmpeg) return;
             RefreshSystemDevices();
             var info = new ProcessStartInfo(ffmpeg) { UseShellExecute = false, RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8, CreateNoWindow = true };
             foreach (var arg in new[] { "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy" }) info.ArgumentList.Add(arg);
